@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Annotation Editor</title>
+    <script src="https://unpkg.com/konva@9/konva.min.js"></script>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #f8f9fa;
+            overflow: hidden;
+        }
+        #editor-container {
+            width: 100%;
+            height: 100%;
+            position: relative;
+        }
+        #toolbar {
+            padding: 8px 12px;
+            background: #ffffff;
+            border-bottom: 1px solid #dee2e6;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+        #toolbar button {
+            padding: 6px 14px;
+            border: 1px solid #dee2e6;
+            border-radius: 4px;
+            background: #ffffff;
+            cursor: pointer;
+            font-size: 13px;
+            transition: background 0.15s;
+        }
+        #toolbar button:hover {
+            background: #e9ecef;
+        }
+        #toolbar button.primary {
+            background: #0d6efd;
+            color: #ffffff;
+            border-color: #0d6efd;
+        }
+        #toolbar button.primary:hover {
+            background: #0b5ed7;
+        }
+        #toolbar .info {
+            font-size: 12px;
+            color: #6c757d;
+            margin-left: auto;
+        }
+        #canvas-container {
+            width: 100%;
+            overflow: auto;
+        }
+    </style>
+</head>
+<body>
+    <div id="editor-container">
+        <div id="toolbar">
+            <button class="primary" id="btn-apply">Apply Changes</button>
+            <button id="btn-reset">Reset</button>
+            <span class="info">Drag endpoints (circles) and labels to adjust positions</span>
+        </div>
+        <div id="canvas-container"></div>
+    </div>
+
+    <script>
+    (function() {
+        "use strict";
+
+        // =====================================================================
+        // State
+        // =====================================================================
+        let stage = null;
+        let imageLayer = null;
+        let annotationLayer = null;
+        let originalPlan = null;
+        let currentAnnotations = [];
+        let imageObj = null;
+        let canvasWidth = 800;
+        let canvasHeight = 600;
+        let imageNaturalWidth = 0;
+        let imageNaturalHeight = 0;
+        let displayScale = 1;
+
+        // =====================================================================
+        // Streamlit Communication
+        // =====================================================================
+
+        /**
+         * Send updated annotation data back to Streamlit parent frame.
+         */
+        function sendDataToStreamlit(annotations) {
+            const payload = {
+                type: "annotation_update",
+                annotations: annotations.map(function(ann) {
+                    return {
+                        dimension_key: ann.dimension_key,
+                        x1: ann.x1,
+                        y1: ann.y1,
+                        x2: ann.x2,
+                        y2: ann.y2,
+                        label: ann.label,
+                        label_x: ann.label_x,
+                        label_y: ann.label_y,
+                        label_anchor: ann.label_anchor
+                    };
+                })
+            };
+            // Send to parent via postMessage (Streamlit iframe communication)
+            if (window.parent && window.parent !== window) {
+                window.parent.postMessage(payload, "*");
+            }
+        }
+
+        /**
+         * Notify Streamlit that the component has rendered and set frame height.
+         */
+        function setFrameHeight(height) {
+            if (window.parent && window.parent !== window) {
+                window.parent.postMessage({
+                    type: "streamlit:componentReady",
+                    height: height
+                }, "*");
+            }
+        }
+
+        // =====================================================================
+        // Initialization
+        // =====================================================================
+
+        /**
+         * Initialize the editor with annotation plan data.
+         * Called when data is received from Streamlit parent.
+         */
+        function initEditor(data) {
+            originalPlan = JSON.parse(JSON.stringify(data));
+            currentAnnotations = JSON.parse(JSON.stringify(data.annotations || []));
+
+            var containerEl = document.getElementById("canvas-container");
+            var containerWidth = containerEl.clientWidth || 780;
+
+            // Calculate display dimensions based on image size
+            imageNaturalWidth = data.image_width || 800;
+            imageNaturalHeight = data.image_height || 600;
+
+            // Scale to fit container width
+            displayScale = containerWidth / imageNaturalWidth;
+            if (displayScale > 1) displayScale = 1; // Don't upscale
+
+            canvasWidth = Math.round(imageNaturalWidth * displayScale);
+            canvasHeight = Math.round(imageNaturalHeight * displayScale);
+
+            // Create Konva stage
+            if (stage) {
+                stage.destroy();
+            }
+
+            stage = new Konva.Stage({
+                container: "canvas-container",
+                width: canvasWidth,
+                height: canvasHeight
+            });
+
+            imageLayer = new Konva.Layer();
+            annotationLayer = new Konva.Layer();
+            stage.add(imageLayer);
+            stage.add(annotationLayer);
+
+            // Load image if URL provided
+            if (data.image_url) {
+                loadImage(data.image_url);
+            } else {
+                // Draw a placeholder background
+                var bg = new Konva.Rect({
+                    x: 0, y: 0,
+                    width: canvasWidth,
+                    height: canvasHeight,
+                    fill: "#f0f0f0"
+                });
+                imageLayer.add(bg);
+                imageLayer.draw();
+                drawAnnotations();
+            }
+
+            // Set component height for Streamlit iframe
+            var totalHeight = canvasHeight + 50; // toolbar + canvas
+            setFrameHeight(totalHeight);
+        }
+
+        /**
+         * Load product image as background.
+         */
+        function loadImage(url) {
+            imageObj = new Image();
+            imageObj.crossOrigin = "anonymous";
+            imageObj.onload = function() {
+                var konvaImage = new Konva.Image({
+                    x: 0,
+                    y: 0,
+                    image: imageObj,
+                    width: canvasWidth,
+                    height: canvasHeight
+                });
+                imageLayer.add(konvaImage);
+                imageLayer.draw();
+                drawAnnotations();
+            };
+            imageObj.onerror = function() {
+                // Draw placeholder on error
+                var bg = new Konva.Rect({
+                    x: 0, y: 0,
+                    width: canvasWidth,
+                    height: canvasHeight,
+                    fill: "#f0f0f0"
+                });
+                imageLayer.add(bg);
+                imageLayer.draw();
+                drawAnnotations();
+            };
+            imageObj.src = url;
+        }
+
+        // =====================================================================
+        // Annotation Drawing
+        // =====================================================================
+
+        /**
+         * Convert fractional coordinate to pixel position on canvas.
+         */
+        function fracToPixelX(frac) {
+            return frac * canvasWidth;
+        }
+
+        function fracToPixelY(frac) {
+            return frac * canvasHeight;
+        }
+
+        /**
+         * Convert pixel position back to fractional coordinate.
+         */
+        function pixelToFracX(px) {
+            return Math.max(0, Math.min(1, px / canvasWidth));
+        }
+
+        function pixelToFracY(py) {
+            return Math.max(0, Math.min(1, py / canvasHeight));
+        }
+
+        /**
+         * Draw all annotations on the annotation layer.
+         * Creates draggable endpoints (circles) and labels (text).
+         */
+        function drawAnnotations() {
+            annotationLayer.destroyChildren();
+
+            currentAnnotations.forEach(function(ann, index) {
+                drawSingleAnnotation(ann, index);
+            });
+
+            annotationLayer.draw();
+        }
+
+        /**
+         * Draw a single annotation: line + two endpoint circles + label.
+         */
+        function drawSingleAnnotation(ann, index) {
+            var x1 = fracToPixelX(ann.x1);
+            var y1 = fracToPixelY(ann.y1);
+            var x2 = fracToPixelX(ann.x2);
+            var y2 = fracToPixelY(ann.y2);
+            var labelX = fracToPixelX(ann.label_x);
+            var labelY = fracToPixelY(ann.label_y);
+
+            // Color coding per dimension key
+            var colors = {
+                "W": "#e63946",
+                "H": "#457b9d",
+                "D": "#2a9d8f",
+                "SH": "#e9c46a",
+                "DIA": "#f4a261",
+                "ID": "#264653"
+            };
+            var color = colors[ann.dimension_key] || "#000000";
+
+            // Draw the line
+            var line = new Konva.Line({
+                points: [x1, y1, x2, y2],
+                stroke: color,
+                strokeWidth: 2,
+                listening: false
+            });
+            annotationLayer.add(line);
+
+            // Endpoint 1 (draggable)
+            var ep1 = new Konva.Circle({
+                x: x1,
+                y: y1,
+                radius: 7,
+                fill: color,
+                stroke: "#ffffff",
+                strokeWidth: 2,
+                draggable: true,
+                cursor: "move"
+            });
+
+            ep1.on("dragmove", function() {
+                var pos = ep1.position();
+                // Update line start point
+                var points = line.points();
+                points[0] = pos.x;
+                points[1] = pos.y;
+                line.points(points);
+                annotationLayer.batchDraw();
+            });
+
+            ep1.on("dragend", function() {
+                var pos = ep1.position();
+                currentAnnotations[index].x1 = pixelToFracX(pos.x);
+                currentAnnotations[index].y1 = pixelToFracY(pos.y);
+            });
+
+            annotationLayer.add(ep1);
+
+            // Endpoint 2 (draggable)
+            var ep2 = new Konva.Circle({
+                x: x2,
+                y: y2,
+                radius: 7,
+                fill: color,
+                stroke: "#ffffff",
+                strokeWidth: 2,
+                draggable: true,
+                cursor: "move"
+            });
+
+            ep2.on("dragmove", function() {
+                var pos = ep2.position();
+                // Update line end point
+                var points = line.points();
+                points[2] = pos.x;
+                points[3] = pos.y;
+                line.points(points);
+                annotationLayer.batchDraw();
+            });
+
+            ep2.on("dragend", function() {
+                var pos = ep2.position();
+                currentAnnotations[index].x2 = pixelToFracX(pos.x);
+                currentAnnotations[index].y2 = pixelToFracY(pos.y);
+            });
+
+            annotationLayer.add(ep2);
+
+            // Label (draggable)
+            var label = new Konva.Text({
+                x: labelX,
+                y: labelY,
+                text: ann.label || ann.dimension_key,
+                fontSize: 14,
+                fontFamily: "Arial, sans-serif",
+                fill: color,
+                fontStyle: "bold",
+                padding: 3,
+                draggable: true,
+                cursor: "move"
+            });
+
+            // Offset label position based on anchor
+            var anchor = ann.label_anchor || "center";
+            if (anchor === "center") {
+                label.offsetX(label.width() / 2);
+                label.offsetY(label.height() / 2);
+            } else if (anchor === "top") {
+                label.offsetX(label.width() / 2);
+                label.offsetY(0);
+            } else if (anchor === "bottom") {
+                label.offsetX(label.width() / 2);
+                label.offsetY(label.height());
+            } else if (anchor === "left") {
+                label.offsetX(0);
+                label.offsetY(label.height() / 2);
+            } else if (anchor === "right") {
+                label.offsetX(label.width());
+                label.offsetY(label.height() / 2);
+            }
+
+            label.on("dragend", function() {
+                var pos = label.position();
+                currentAnnotations[index].label_x = pixelToFracX(pos.x);
+                currentAnnotations[index].label_y = pixelToFracY(pos.y);
+            });
+
+            annotationLayer.add(label);
+        }
+
+        // =====================================================================
+        // Toolbar Actions
+        // =====================================================================
+
+        document.getElementById("btn-apply").addEventListener("click", function() {
+            sendDataToStreamlit(currentAnnotations);
+        });
+
+        document.getElementById("btn-reset").addEventListener("click", function() {
+            if (originalPlan) {
+                currentAnnotations = JSON.parse(JSON.stringify(originalPlan.annotations || []));
+                drawAnnotations();
+            }
+        });
+
+        // =====================================================================
+        // Message Listener - Receive data from Streamlit parent
+        // =====================================================================
+
+        window.addEventListener("message", function(event) {
+            var data = event.data;
+
+            // Handle Streamlit component protocol messages
+            if (data && data.type === "streamlit:render") {
+                // Streamlit sends render data via this message type
+                if (data.args && data.args.annotation_plan) {
+                    initEditor(data.args.annotation_plan);
+                }
+            }
+
+            // Also handle direct postMessage with annotation_plan data
+            if (data && data.annotation_plan) {
+                initEditor(data.annotation_plan);
+            }
+
+            // Handle simple init message
+            if (data && data.type === "init" && data.annotation_plan) {
+                initEditor(data.annotation_plan);
+            }
+        });
+
+        // =====================================================================
+        // Auto-init from embedded data (for streamlit.components.v1.html usage)
+        // =====================================================================
+
+        /**
+         * If annotation plan data is embedded directly in the page via a script
+         * tag, auto-initialize with it. This is the primary integration path
+         * for streamlit.components.v1.html().
+         */
+        function autoInit() {
+            if (window.__ANNOTATION_PLAN__) {
+                initEditor(window.__ANNOTATION_PLAN__);
+            }
+        }
+
+        // Wait for DOM and scripts to be ready
+        if (document.readyState === "complete") {
+            autoInit();
+        } else {
+            window.addEventListener("load", autoInit);
+        }
+
+    })();
+    </script>
+</body>
+</html>

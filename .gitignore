@@ -1,0 +1,13 @@
+.env
+__pycache__/
+*.pyc
+revision_memory.json
+venv/
+.kiro/
+.playwright-mcp/
+.pytest_cache/
+.vscode/
+sample-image-*.jpg
+sample-images-view.png
+*.pdf
+tests/
