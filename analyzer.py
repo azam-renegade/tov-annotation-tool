@@ -288,6 +288,7 @@ class AnnotationAnalyzer:
 
         # Step 1: Ask Gemini for the product bounding box
         bbox = self._get_product_bounding_box(image_bytes)
+        print(f"[DEBUG] Bounding box: {bbox}")
 
         # Step 2: Calculate annotation positions from bounding box
         annotations = self._calculate_annotations_from_bbox(
@@ -297,6 +298,10 @@ class AnnotationAnalyzer:
         # Clamp all coordinates
         for annotation in annotations:
             annotation.clamp_coordinates()
+
+        # Debug: print final annotations
+        for ann in annotations:
+            print(f"[DEBUG] {ann.dimension_key}: ({ann.x1:.3f},{ann.y1:.3f})->({ann.x2:.3f},{ann.y2:.3f}) label@({ann.label_x:.3f},{ann.label_y:.3f})")
 
         return AnnotationPlan(
             annotations=annotations,
@@ -312,43 +317,77 @@ class AnnotationAnalyzer:
         All values are fractional 0.0-1.0.
         """
         prompt = (
-            "Look at this furniture product image. I need the BOUNDING BOX of the ENTIRE product "
-            "(including all parts — backrest, arms, legs, base, everything visible).\n\n"
-            "Coordinates are fractional 0.0 to 1.0 where (0,0) is top-left and (1,1) is bottom-right.\n\n"
-            "Return ONLY a JSON object with these fields:\n"
-            "- top: y-coordinate of the HIGHEST visible point of the product (top of backrest, top of shelf, etc.)\n"
-            "- bottom: y-coordinate of the LOWEST visible point (bottom of legs, base touching floor)\n"
-            "- left: x-coordinate of the LEFTMOST visible point of the entire product\n"
-            "- right: x-coordinate of the RIGHTMOST visible point of the entire product\n"
-            "- front_left_x: x-coordinate of the LEFTMOST point at the base/bottom of the product (for W line start)\n"
-            "- front_right_x: x-coordinate of the RIGHTMOST point at the base/bottom of the product (for W line end)\n"
-            "  NOTE: front_left_x and front_right_x define where the WIDTH line should span.\n"
-            "  They should cover the full visible width at the bottom/base level of the product.\n"
-            "- depth_start_x: x-coordinate of where the depth/receding edge STARTS (back corner)\n"
-            "- depth_start_y: y-coordinate of where the depth/receding edge STARTS (back corner)\n"
-            "- depth_end_x: x-coordinate of where the depth/receding edge ENDS (front corner)\n"
-            "- depth_end_y: y-coordinate of where the depth/receding edge ENDS (front corner)\n\n"
-            "DEPTH (D) LINE PLACEMENT RULES:\n"
-            "The depth line shows the front-to-back measurement. Follow these rules STRICTLY:\n"
-            "1. It must reflect the actual 3D perspective angle of THIS specific product image\n"
-            "2. It must NEVER cross through the product body or any pillows/cushions\n"
-            "3. It must live in the UPPER-RIGHT whitespace area of the image\n"
-            "4. For tables/storage/benches: run along the right edge of the visible top surface\n"
-            "   (back-right corner → front-right corner of the tabletop/surface)\n"
-            "5. For upholstered seating (sofas/chairs): run diagonally in whitespace to the\n"
-            "   upper-right of the product, matching the perspective recession angle\n\n"
-            "depth_start = where the D line BEGINS (typically upper/back area in whitespace)\n"
-            "depth_end = where the D line ENDS (typically lower/front area in whitespace)\n\n"
-            "IMPORTANT:\n"
-            "- Include ALL parts of the product (backrest, arms, legs, cushions, shelves)\n"
-            "- 'top' should be at the very highest pixel of the product\n"
-            "- 'bottom' should be at the very lowest pixel (where it meets the floor/shadow)\n"
-            "- Do NOT just measure one section — measure the FULL extent of the product\n\n"
-            "Example: {\"top\": 0.08, \"bottom\": 0.82, \"left\": 0.12, \"right\": 0.93, "
-            "\"front_left_x\": 0.12, \"front_right_x\": 0.80, "
-            "\"depth_start_x\": 0.65, \"depth_start_y\": 0.10, "
-            "\"depth_end_x\": 0.93, \"depth_end_y\": 0.55}\n\n"
-            "Be precise — look at exactly where the product pixels begin and end."
+            "<task_objective>\n"
+            "You are a precise furniture product image analyzer. Your task is to identify the complete "
+            "bounding box and dimensional measurement line coordinates for a furniture product shown in "
+            "an image. The output will be used to generate accurate dimension overlay lines for product "
+            "visualization.\n"
+            "</task_objective>\n\n"
+            "<coordinate_system>\n"
+            "All coordinates use a normalized fractional system where:\n"
+            "- (0.0, 0.0) represents the top-left corner of the image\n"
+            "- (1.0, 1.0) represents the bottom-right corner of the image\n"
+            "- All values must be between 0.0 and 1.0\n"
+            "</coordinate_system>\n\n"
+            "<analysis_instructions>\n"
+            "Analyze the furniture product image and determine the following measurements with maximum precision:\n\n"
+            "1. **Complete Product Bounding Box**\n"
+            "   Identify the extreme boundaries of the ENTIRE product including ALL visible components:\n"
+            "   - Backrest, armrests, seat cushions\n"
+            "   - Legs, base, feet\n"
+            "   - Shelves, drawers, tabletops\n"
+            "   - Any protruding elements or decorative features\n\n"
+            "   Required coordinates:\n"
+            "   - `top`: y-coordinate of the HIGHEST visible pixel of the product (e.g., top of backrest, top of shelf)\n"
+            "   - `bottom`: y-coordinate of the LOWEST visible pixel (e.g., bottom of legs where they meet the floor/shadow)\n"
+            "   - `left`: x-coordinate of the LEFTMOST visible pixel of the entire product\n"
+            "   - `right`: x-coordinate of the RIGHTMOST visible pixel of the entire product\n\n"
+            "2. **Width Line Anchor Points (Base Level)**\n"
+            "   Identify where the width measurement line should span at the base/bottom level:\n"
+            "   - `front_left_x`: x-coordinate of the LEFTMOST point at the product's base/bottom level\n"
+            "   - `front_right_x`: x-coordinate of the RIGHTMOST point at the product's base/bottom level\n"
+            "   Note: These coordinates define the horizontal span of the WIDTH dimension line and should "
+            "capture the full visible width at the bottom/base of the product.\n\n"
+            "3. **Depth Line Coordinates (3D Perspective)**\n"
+            "   The depth line visualizes the front-to-back measurement and must follow these STRICT rules:\n\n"
+            "   **Placement Rules:**\n"
+            "   - Must reflect the actual 3D perspective angle visible in THIS specific product image\n"
+            "   - Must NEVER intersect or cross through the product body, cushions, or pillows\n"
+            "   - Must be positioned in the UPPER-RIGHT whitespace area of the image\n\n"
+            "   **Product-Specific Guidelines:**\n"
+            "   - **For tables/storage/benches**: Position along the right edge of the visible top surface, "
+            "running from the back-right corner to the front-right corner of the tabletop/surface\n"
+            "   - **For upholstered seating (sofas/chairs)**: Position diagonally in the upper-right whitespace, "
+            "matching the perspective recession angle of the product\n\n"
+            "   Required coordinates:\n"
+            "   - `depth_start_x`: x-coordinate where the depth line BEGINS (typically at the back/upper position)\n"
+            "   - `depth_start_y`: y-coordinate where the depth line BEGINS (typically at the back/upper position)\n"
+            "   - `depth_end_x`: x-coordinate where the depth line ENDS (typically at the front/lower position)\n"
+            "   - `depth_end_y`: y-coordinate where the depth line ENDS (typically at the front/lower position)\n"
+            "</analysis_instructions>\n\n"
+            "<critical_reminders>\n"
+            "- Measure the COMPLETE product extent, not just individual sections\n"
+            "- The `top` coordinate should capture the absolute highest visible point\n"
+            "- The `bottom` coordinate should capture the absolute lowest visible point (including shadows if they represent the floor contact)\n"
+            "- Examine pixel-level boundaries for maximum accuracy\n"
+            "- Ensure depth line placement respects the 3D perspective and avoids product occlusion\n"
+            "</critical_reminders>\n\n"
+            "<fewshot_examples>\n"
+            "<example>\n"
+            '<input>{"top": 0.08, "bottom": 0.82, "left": 0.12, "right": 0.93, '
+            '"front_left_x": 0.12, "front_right_x": 0.80, '
+            '"depth_start_x": 0.65, "depth_start_y": 0.10, '
+            '"depth_end_x": 0.93, "depth_end_y": 0.55}</input>\n'
+            "</example>\n"
+            "</fewshot_examples>\n\n"
+            "<output_format>\n"
+            "Return ONLY a valid JSON object with the following structure, without any preamble, explanations, or additional text:\n"
+            '{"top": <float>, "bottom": <float>, "left": <float>, "right": <float>, '
+            '"front_left_x": <float>, "front_right_x": <float>, '
+            '"depth_start_x": <float>, "depth_start_y": <float>, '
+            '"depth_end_x": <float>, "depth_end_y": <float>}\n'
+            "</output_format>\n\n"
+            "Provide your JSON response immediately without any preamble."
         )
 
         image_part = {"mime_type": "image/jpeg", "data": image_bytes}
@@ -368,6 +407,7 @@ class AnnotationAnalyzer:
             )
 
         text = response.text.strip()
+        print(f"[DEBUG] Raw Gemini response: {text[:500]}")
 
         # Strip markdown code fences
         if text.startswith("```"):
@@ -403,6 +443,18 @@ class AnnotationAnalyzer:
             bbox["depth_start_y"] = float(data.get("depth_start_y", 0.15))
             bbox["depth_end_x"] = float(data.get("depth_end_x", 0.90))
             bbox["depth_end_y"] = float(data.get("depth_end_y", 0.60))
+
+        # Detect if Gemini returned pixel coordinates instead of fractional
+        # If any value > 1.0, assume they're pixel coordinates and normalize
+        if max(bbox.values()) > 1.0:
+            norm_w = getattr(self, '_bbox_img_width', 0) or 1000
+            norm_h = getattr(self, '_bbox_img_height', 0) or 1000
+            for k in bbox:
+                if k in ["top", "bottom", "depth_start_y", "depth_end_y"]:
+                    bbox[k] = bbox[k] / norm_h
+                else:
+                    bbox[k] = bbox[k] / norm_w
+            print(f"[DEBUG] Converted pixel coords to fractional using img size {norm_w}x{norm_h}")
 
         # Clamp all values
         for k in bbox:
