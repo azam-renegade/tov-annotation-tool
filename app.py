@@ -156,9 +156,9 @@ def build_editor_html(annotation_plan: AnnotationPlan, image_bytes: bytes | None
 def render_editor(slot_id: int) -> None:
     """Render the Konva.js interactive editor for a slot.
 
-    Displays the editor component using streamlit.components.v1.html().
-    When the user clicks 'Apply Changes' in the editor, the updated
-    coordinates are sent back via postMessage.
+    Uses a hidden text field approach: the Konva.js editor writes updated
+    coordinates into a text field via JavaScript, then the user clicks
+    Apply in Streamlit to read and apply the changes.
     """
     prefix = f"slot_{slot_id}_"
     annotation_plan = st.session_state.get(f"{prefix}annotation_plan")
@@ -172,48 +172,53 @@ def render_editor(slot_id: int) -> None:
     editor_html = build_editor_html(annotation_plan, image_bytes)
 
     # Calculate appropriate height based on image dimensions
-    height = min(700, annotation_plan.image_height + 60) if annotation_plan.image_height > 0 else 650
+    height = min(900, annotation_plan.image_height + 80) if annotation_plan.image_height > 0 else 750
 
     # Render the editor component
     components.html(editor_html, height=height, scrolling=True)
 
     st.caption(
         "💡 Drag the circles to move line endpoints. Drag labels to reposition text. "
-        "Click **Apply Changes** to update the annotation."
+        "Click **Apply Changes** in the canvas, then click the button below to re-render."
     )
+    st.caption("⚠️ After pasting, click outside the text area first, then click Apply Changes.")
 
-    # Manual coordinate update form (fallback for when postMessage doesn't work in iframe)
-    with st.expander("Manual coordinate update (JSON)"):
-        current_json = json.dumps(
+    # Initialize the JSON text area with current coords if not already set
+    editor_key = f"{prefix}editor_json"
+    if editor_key not in st.session_state:
+        st.session_state[editor_key] = json.dumps(
             [
                 {
                     "dimension_key": ann.dimension_key,
-                    "x1": ann.x1,
-                    "y1": ann.y1,
-                    "x2": ann.x2,
-                    "y2": ann.y2,
+                    "x1": round(ann.x1, 3),
+                    "y1": round(ann.y1, 3),
+                    "x2": round(ann.x2, 3),
+                    "y2": round(ann.y2, 3),
                     "label": ann.label,
-                    "label_x": ann.label_x,
-                    "label_y": ann.label_y,
+                    "label_x": round(ann.label_x, 3),
+                    "label_y": round(ann.label_y, 3),
                     "label_anchor": ann.label_anchor,
                 }
                 for ann in annotation_plan.annotations
             ],
             indent=2,
         )
-        updated_json = st.text_area(
-            "Edit annotation coordinates (JSON)",
-            value=current_json,
-            height=200,
-            key=f"{prefix}editor_json",
-        )
-        if st.button("Apply JSON Update", key=f"{prefix}apply_json"):
-            try:
-                updated_annotations = json.loads(updated_json)
-                _apply_updated_annotations(slot_id, updated_annotations)
-                st.rerun()
-            except (json.JSONDecodeError, KeyError, TypeError) as e:
-                st.error(f"Invalid JSON: {e}")
+
+    updated_json = st.text_area(
+        "Paste updated coordinates here (from Copy button above)",
+        height=200,
+        key=editor_key,
+    )
+
+    if st.button("Apply Changes", key=f"{prefix}apply_json"):
+        # Read the current value directly from session state
+        current_value = st.session_state.get(editor_key, "")
+        try:
+            updated_annotations = json.loads(current_value)
+            _apply_updated_annotations(slot_id, updated_annotations)
+            st.rerun()
+        except (json.JSONDecodeError, KeyError, TypeError) as e:
+            st.error(f"Invalid JSON: {e}")
 
 
 def _apply_updated_annotations(slot_id: int, updated_annotations: list[dict]) -> None:
@@ -374,6 +379,7 @@ def render_slot(slot_id: int) -> None:
             # Only update if image changed
             if st.session_state.get(f"{prefix}image") != image_bytes:
                 st.session_state[f"{prefix}image"] = image_bytes
+                st.session_state[f"{prefix}filename"] = uploaded_file.name
                 # Reset processed flag to allow re-trigger
                 st.session_state[f"{prefix}processed"] = False
                 st.session_state[f"{prefix}annotated_image"] = None
@@ -397,14 +403,16 @@ def render_slot(slot_id: int) -> None:
         st.session_state[f"{prefix}annotated_image"] = None
         st.session_state[f"{prefix}error"] = None
 
-    # Auto-trigger: detect when both image and dimensions present and slot not yet processed (Task 9.4)
-    if should_auto_trigger(slot_id):
-        with st.spinner("Processing annotations..."):
-            run_pipeline(
-                slot_id=slot_id,
-                image=st.session_state[f"{prefix}image"],
-                dimension_string=st.session_state[f"{prefix}dimensions"],
-            )
+    # Process button — allows user to fill all slots first, then process
+    if st.session_state.get(f"{prefix}image") and st.session_state.get(f"{prefix}dimensions"):
+        if not st.session_state.get(f"{prefix}processed"):
+            if st.button("▶ Process", key=f"{prefix}process_btn"):
+                with st.spinner("Processing annotations..."):
+                    run_pipeline(
+                        slot_id=slot_id,
+                        image=st.session_state[f"{prefix}image"],
+                        dimension_string=st.session_state[f"{prefix}dimensions"],
+                    )
 
     # Display error if any
     error = st.session_state.get(f"{prefix}error")
@@ -416,14 +424,38 @@ def render_slot(slot_id: int) -> None:
     if annotated_image:
         st.image(annotated_image, caption="Annotated Image", use_container_width=True)
 
-        # Download button for final JPEG
-        st.download_button(
-            label="Download Annotated JPEG",
-            data=annotated_image,
-            file_name=f"annotated_slot_{slot_id + 1}.jpg",
-            mime="image/jpeg",
-            key=f"{prefix}download",
-        )
+        # Download button and Regenerate button
+        col_dl, col_regen = st.columns(2)
+        with col_dl:
+            # Use original filename with _tda suffix
+            orig_name = st.session_state.get(f"{prefix}filename", "image.jpg")
+            name_without_ext = orig_name.rsplit(".", 1)[0]
+            download_name = f"{name_without_ext}_tda.jpg"
+            st.download_button(
+                label="Download Annotated JPEG",
+                data=annotated_image,
+                file_name=download_name,
+                mime="image/jpeg",
+                key=f"{prefix}download",
+            )
+        with col_regen:
+            if st.button("🔄 Regenerate", key=f"{prefix}regenerate"):
+                st.session_state[f"{prefix}processed"] = False
+                st.session_state[f"{prefix}annotated_image"] = None
+                st.session_state[f"{prefix}error"] = None
+                st.session_state[f"{prefix}annotation_plan"] = None
+                # Clear editor state too
+                editor_key = f"{prefix}editor_json"
+                if editor_key in st.session_state:
+                    del st.session_state[editor_key]
+                # Re-run pipeline immediately
+                with st.spinner("Regenerating..."):
+                    run_pipeline(
+                        slot_id=slot_id,
+                        image=st.session_state[f"{prefix}image"],
+                        dimension_string=st.session_state[f"{prefix}dimensions"],
+                    )
+                st.rerun()
 
         # "Edit Annotations" expander with interactive Konva.js editor (Task 10.2)
         with st.expander("✏️ Edit Annotations"):
@@ -538,6 +570,17 @@ def main() -> None:
         if st.button("Clear All Revision Memory", type="secondary"):
             memory.clear_all()
             st.rerun()
+
+    # Process All button
+    if st.button("▶ Process All Slots", type="primary"):
+        for i in range(4):
+            if should_auto_trigger(i):
+                run_pipeline(
+                    slot_id=i,
+                    image=st.session_state[f"slot_{i}_image"],
+                    dimension_string=st.session_state[f"slot_{i}_dimensions"],
+                )
+        st.rerun()
 
     # 2×2 Grid layout
     row1_col1, row1_col2 = st.columns(2)

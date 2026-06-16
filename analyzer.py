@@ -328,9 +328,17 @@ class AnnotationAnalyzer:
             "- depth_start_y: y-coordinate of where the depth/receding edge STARTS (back corner)\n"
             "- depth_end_x: x-coordinate of where the depth/receding edge ENDS (front corner)\n"
             "- depth_end_y: y-coordinate of where the depth/receding edge ENDS (front corner)\n\n"
-            "DEPTH EDGE: This is the edge that shows the product going from back to front.\n"
-            "In a 3/4 view photo, it's typically the right side edge going from upper-back to lower-front.\n"
-            "For round/square tables viewed from above, it's the front-to-back diameter on the surface.\n\n"
+            "DEPTH (D) LINE PLACEMENT RULES:\n"
+            "The depth line shows the front-to-back measurement. Follow these rules STRICTLY:\n"
+            "1. It must reflect the actual 3D perspective angle of THIS specific product image\n"
+            "2. It must NEVER cross through the product body or any pillows/cushions\n"
+            "3. It must live in the UPPER-RIGHT whitespace area of the image\n"
+            "4. For tables/storage/benches: run along the right edge of the visible top surface\n"
+            "   (back-right corner → front-right corner of the tabletop/surface)\n"
+            "5. For upholstered seating (sofas/chairs): run diagonally in whitespace to the\n"
+            "   upper-right of the product, matching the perspective recession angle\n\n"
+            "depth_start = where the D line BEGINS (typically upper/back area in whitespace)\n"
+            "depth_end = where the D line ENDS (typically lower/front area in whitespace)\n\n"
             "IMPORTANT:\n"
             "- Include ALL parts of the product (backrest, arms, legs, cushions, shelves)\n"
             "- 'top' should be at the very highest pixel of the product\n"
@@ -705,7 +713,10 @@ class AnnotationAnalyzer:
 
         for attempt in range(self._MAX_RETRIES + 1):
             try:
-                response = self.model.generate_content(parts)
+                response = self.model.generate_content(
+                    parts,
+                    generation_config={"temperature": 0.4},
+                )
                 return parse_fn(response)
 
             except google_exceptions.DeadlineExceeded as e:

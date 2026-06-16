@@ -65,7 +65,7 @@
         <div id="toolbar">
             <button class="primary" id="btn-apply">Apply Changes</button>
             <button id="btn-reset">Reset</button>
-            <span class="info">Drag endpoints (circles) and labels to adjust positions</span>
+            <span class="info">Drag endpoints and labels, then click Apply</span>
         </div>
         <div id="canvas-container"></div>
     </div>
@@ -405,7 +405,33 @@
         // =====================================================================
 
         document.getElementById("btn-apply").addEventListener("click", function() {
-            sendDataToStreamlit(currentAnnotations);
+            // Format the updated annotations as JSON
+            var jsonStr = JSON.stringify(currentAnnotations.map(function(ann) {
+                return {
+                    dimension_key: ann.dimension_key,
+                    x1: Math.round(ann.x1 * 1000) / 1000,
+                    y1: Math.round(ann.y1 * 1000) / 1000,
+                    x2: Math.round(ann.x2 * 1000) / 1000,
+                    y2: Math.round(ann.y2 * 1000) / 1000,
+                    label: ann.label,
+                    label_x: Math.round(ann.label_x * 1000) / 1000,
+                    label_y: Math.round(ann.label_y * 1000) / 1000,
+                    label_anchor: ann.label_anchor
+                };
+            }), null, 2);
+
+            // Copy to clipboard so user can paste
+            navigator.clipboard.writeText(jsonStr).then(function() {
+                var btn = document.getElementById("btn-apply");
+                btn.textContent = "✓ Copied! Paste below & click Apply";
+                btn.style.background = "#198754";
+                setTimeout(function() {
+                    btn.textContent = "Apply Changes";
+                    btn.style.background = "#0d6efd";
+                }, 3000);
+            }).catch(function() {
+                window.prompt("Copy this JSON:", jsonStr);
+            });
         });
 
         document.getElementById("btn-reset").addEventListener("click", function() {

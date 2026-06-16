@@ -105,7 +105,7 @@ class AnnotationRenderer:
             py2 = int(annotation.y2 * orig_h) + top_pad
 
             # Draw the dimension line
-            self._draw_line(draw, px1, py1, px2, py2)
+            self._draw_line(draw, image, px1, py1, px2, py2)
 
             # Convert label position to pixels
             label_x = int(annotation.label_x * orig_w) + left_pad
@@ -189,17 +189,48 @@ class AnnotationRenderer:
     def _draw_line(
         self,
         draw: ImageDraw.Draw,
+        image: Image.Image,
         x1: int,
         y1: int,
         x2: int,
         y2: int,
     ) -> None:
-        """Draw a clean straight line with no decorations.
+        """Draw a clean anti-aliased straight line.
 
-        Uses consistent stroke width and black color.
-        No arrows, no tick marks — just a clean line.
+        For diagonal lines, draws on a temporary 2x image and composites
+        back for smooth anti-aliased appearance.
         """
-        draw.line([(x1, y1), (x2, y2)], fill=LINE_COLOR, width=LINE_WIDTH)
+        if x1 == x2 or y1 == y2:
+            # Horizontal/vertical — no AA needed
+            draw.line([(x1, y1), (x2, y2)], fill=LINE_COLOR, width=LINE_WIDTH)
+        else:
+            # Diagonal — draw at 2x on a transparent layer, then downscale for AA
+            margin = 4
+            min_x = max(0, min(x1, x2) - margin)
+            min_y = max(0, min(y1, y2) - margin)
+            max_x = max(x1, x2) + margin
+            max_y = max(y1, y2) + margin
+            w = max_x - min_x
+            h = max_y - min_y
+
+            if w > 0 and h > 0:
+                # Create 2x oversampled patch
+                patch = Image.new("RGBA", (w * 2, h * 2), (0, 0, 0, 0))
+                patch_draw = ImageDraw.Draw(patch)
+                lx1 = (x1 - min_x) * 2
+                ly1 = (y1 - min_y) * 2
+                lx2 = (x2 - min_x) * 2
+                ly2 = (y2 - min_y) * 2
+                patch_draw.line([(lx1, ly1), (lx2, ly2)], fill=(0, 0, 0, 255), width=LINE_WIDTH * 2)
+                # Downscale with LANCZOS for anti-aliasing
+                patch = patch.resize((w, h), Image.LANCZOS)
+                # Composite onto the main image
+                image.paste(Image.alpha_composite(
+                    Image.new("RGBA", (w, h), (0, 0, 0, 0)),
+                    patch
+                ), (min_x, min_y), patch)
+            else:
+                draw.line([(x1, y1), (x2, y2)], fill=LINE_COLOR, width=LINE_WIDTH)
 
     def _draw_label(
         self,
